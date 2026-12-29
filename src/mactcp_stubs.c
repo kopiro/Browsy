@@ -12,7 +12,6 @@
 #include <Gestalt.h>
 #include <ToolUtils.h>
 #include <string.h>
-#include "MacTCP.h"
 #include "AddressXlation.h"
 
 /* Folders.h redirect -- FindFolder and friends are in Multiverse.h */

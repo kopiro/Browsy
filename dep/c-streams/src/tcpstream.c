@@ -1,7 +1,6 @@
 #include <Files.h>
 #include <Devices.h>
 #include <Processes.h>
-#include <MacTCP.h>
 #include <AddressXlation.h>
 #include <stdlib.h>
 #include <stdio.h>
@@ -55,8 +54,8 @@ void TCPStreamRelease(Stream *stream,  TCPData *tcpData);
 void TCPStreamClosed(TCPData *tcpData);
 
 void TCPIOComplete(TCPiopb *thePB);
-pascal void TCPNotifyProc(StreamPtr tcpStream, TCPEventCode eventCode,
-	Ptr userDataPtr, TCPTerminationReason terminReason,
+pascal void TCPNotifyProc(StreamPtr tcpStream, uint16_t eventCode,
+	Ptr userDataPtr, uint16_t terminReason,
 	struct ICMPReport *icmpMsg);
 pascal void StrToAddrProc(struct hostInfo *hostInfoPtr, char *userDataPtr);
 static bool ParseDottedQuad(const char *host, ip_addr *addr);
@@ -243,7 +242,7 @@ TCPiopb *NewTCPPB(TCPData *tcpData, short csCode)
 	pb->tcpData = tcpData;
 	pb->pb.csCode = csCode;
 	pb->pb.tcpStream = tcpData->tcpStream;
-	pb->pb.ioCompletion = TCPIOComplete;
+	pb->pb.ioCompletion = (ProcPtr)TCPIOComplete;
 	pb->pb.ioCRefNum = tcpRefNum;
 	return (TCPiopb *)pb;
 }
@@ -423,7 +422,6 @@ void TCPStreamWrite(Stream *s, void *pData, char *data, unsigned short len)
 	sendPb->validityFlags = 0;
 	sendPb->pushFlag = true;
 	sendPb->urgentFlag = false;
-	sendPb->filler = 0;
 	sendPb->wdsPtr = (Ptr)wds;
 	sendPb->sendLength = len;
 	sendPb->userDataPtr = NULL;
@@ -469,7 +467,6 @@ void TCPStreamReceive(TCPData *tcpData, MyTCPiopb *pb)
 	receivePb->commandTimeoutValue = 0;
 	receivePb->markFlag = false;
 	receivePb->urgentFlag = false;
-	receivePb->filler = 0;
 	receivePb->rcvBuff = tcpData->recvBuf;
 	receivePb->rcvBuffLen = sizeof(tcpData->recvBuf);
 	receivePb->rdsPtr = NULL;
@@ -492,7 +489,7 @@ void TCPStreamRelease(Stream *stream, TCPData *tcpData)
 	TCPiopb pb;
 	pb.csCode = TCPRelease;
 	pb.tcpStream = tcpData->tcpStream;
-	pb.ioCompletion = TCPIOComplete;
+	pb.ioCompletion = (ProcPtr)TCPIOComplete;
 	pb.ioCRefNum = tcpRefNum;
 	switch (PBControlSync((ParmBlkPtr)&pb)) {
 		case invalidStreamPtr:
@@ -661,9 +658,9 @@ void TCPStreamCompleted(Stream *stream, MyTCPiopb *pb)
 // asynchronous notification routine
 pascal void TCPNotifyProc(
 	StreamPtr tcpStream,
-	TCPEventCode eventCode,
+	uint16_t eventCode,
 	Ptr userData,
-	TCPTerminationReason terminReason,
+	uint16_t terminReason,
 	struct ICMPReport *icmpMsg)
 	/*
 	 * Register A1 contains a pointer to the Internet Control Message Protocol

@@ -51,8 +51,7 @@ void *AboutProviderInit(URI *uri, char *uriStr)
 
 void AboutProviderClose(URI *uri, void *providerData)
 {
-	//TODO: fix stream freeing
-	//free(providerData);
+	free(providerData);
 }
 
 void AboutProviderRequest(URI *uri, void *providerData, HTTPMethod *method,
@@ -88,6 +87,5 @@ void AboutProviderRequest(URI *uri, void *providerData, HTTPMethod *method,
 		ReleaseResource(text);
 	}
 	URIClosed(uri, 0);
-	free(providerData);
 }
 

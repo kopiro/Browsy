@@ -14,6 +14,7 @@ struct FileURIData {
 	Stream *fileStream;
 	short err;
 	bool closed;
+	bool started;
 };
 
 void *FileProviderInit(URI *uri, char *uriStr);
@@ -31,13 +32,18 @@ void FileConsumeOpen(void *consumerData);
 void FileConsumeData(void *consumerData, char *data, short len);
 void FileConsumeError(void *consumerData, short err);
 void FileConsumeClose(void *consumerData);
+static void FileConsumeEnd(void *consumerData)
+{
+	/* The stream still has to deliver its asynchronous close result. */
+	(void)consumerData;
+}
 
 StreamConsumer consumer = {
 	.on_open = FileConsumeOpen,
 	.on_data = FileConsumeData,
 	.on_error = FileConsumeError,
 	.on_close = FileConsumeClose,
-	.on_end = FileConsumeClose,
+	.on_end = FileConsumeEnd,
 };
 
 // create and return the provider data
@@ -58,6 +64,7 @@ void *FileProviderInit(URI *uri, char *uriStr)
 	data->uri = uri;
 	data->fileStream = fileStream;
 	data->closed = false;
+	data->started = false;
 	data->err = 0;
 	StreamConsume(fileStream, &consumer, data);
 
@@ -88,6 +95,10 @@ void *FileProviderInit(URI *uri, char *uriStr)
 void FileProviderClose(URI *uri, void *providerData)
 {
 	struct FileURIData *data = (struct FileURIData *)providerData;
+	/* A cancelled file may still have queued I/O. Detach the window immediately. */
+	data->uri = NULL;
+	if (data->started && !data->closed) return;
+	free(data->fileStream);
 	free(data->filePath);
 	free(data);
 }
@@ -106,12 +117,14 @@ void FileProviderRequest(URI *uri, void *providerData, HTTPMethod *method,
 		return;
 	}
 
+	data->started = true;
 	StreamOpen(data->fileStream);
 }
 
 void FileConsumeOpen(void *consumerData)
 {
 	struct FileURIData *data = (struct FileURIData *)consumerData;
+	if (!data->uri) return;
 	URIGotStatus(data->uri, 200);
 	URIMessageBegin(data->uri);
 }
@@ -119,13 +132,17 @@ void FileConsumeOpen(void *consumerData)
 void FileConsumeData(void *consumerData, char *data, short len)
 {
 	struct FileURIData *fData = (struct FileURIData *)consumerData;
-	URIGotData(fData->uri, data, len);
+	if (fData->uri) URIGotData(fData->uri, data, len);
 }
 
 void FileConsumeError(void *consumerData, short err)
 {
 	struct FileURIData *data = (struct FileURIData *)consumerData;
 	short status = 0;
+	if (!data->uri) {
+		FileConsumeClose(data);
+		return;
+	}
 	alertf("file stream error: %ld", err);
 	data->err = err;
 	if (err == fnfErr || err == nsvErr) {
@@ -134,6 +151,7 @@ void FileConsumeError(void *consumerData, short err)
 	if (status) {
 		URIGotStatus(data->uri, status);
 	}
+	FileConsumeClose(data);
 }
 
 void FileConsumeClose(void *consumerData)
@@ -141,6 +159,7 @@ void FileConsumeClose(void *consumerData)
 	struct FileURIData *data = (struct FileURIData *)consumerData;
 	if (data->closed) return;
 	data->closed = true;
-	URIClosed(data->uri, data->err);
+	if (data->uri) URIClosed(data->uri, data->err);
+	else FileProviderClose(NULL, data);
 }
 

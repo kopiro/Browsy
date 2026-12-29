@@ -28,8 +28,10 @@ Rosetta 2 emulation on Apple Silicon.
 docker build -f Dockerfile.retro68 -t retro68-nopie .
 ```
 
-This clones Retro68, rebuilds `Elf2Mac` and `Rez` with `-no-pie`, and
-installs `hfsutils` inside the container.
+The image rebuilds Retro68's `Elf2Mac` and `Rez` with `-no-pie`.
+Use a recent Retro68 image with MacTCP declarations in `Multiverse.h`.
+If you built `retro68-nopie` with an older SDK, rebuild it with `--pull`
+before compiling Browsy.
 
 ### Fetch dependencies
 
@@ -160,12 +162,15 @@ make run-sys7 SYS7_AUTOLAUNCH=0
   connections and files.
 - **http-parser**: Incremental HTTP response parser; feeds data chunk by chunk.
 - **HTML parser**: Custom streaming parser in `src/parser.c` that renders into
-  a TextEdit field with styled text (fonts, sizes, bold/italic/underline).
+  a TextEdit field with styled text. Current safe support includes headings,
+  inline emphasis, ordered and unordered lists, definition lists,
+  blockquotes/address blocks, clickable links and fragment anchors, simple
+  table linearization, and `<img>` text fallback via `alt`/`title`/`src`.
 
 ## TODO
 
 - Scrolling
-- Images
+- Bitmap images
 - Forms
 - CSS (basic)
 - Chunked transfer encoding (fix edge cases)

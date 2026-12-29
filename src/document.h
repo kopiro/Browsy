@@ -30,5 +30,6 @@ void DOMDocumentParseAppend(DOMDocument *doc, Ptr data, long bytes);
 void DOMDocumentInitParser(DOMDocument *doc, TEHandle te, WindowPtr win);
 void DOMDocumentFinishParse(DOMDocument *doc);
 const char *DOMDocumentGetLinkAtOffset(DOMDocument *doc, long offset);
+long DOMDocumentGetAnchorOffset(DOMDocument *doc, const char *name);
 
 #endif

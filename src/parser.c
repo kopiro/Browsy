@@ -1,4 +1,5 @@
 #include <stdlib.h>
+#include <stdio.h>
 #include <string.h>
 #include <strings.h>
 #include <ctype.h>
@@ -7,6 +8,7 @@
 #include <TextEdit.h>
 #include "parser.h"
 #include "utils.h"
+#include "window.h"
 
 #define MAX_INSERT 30000
 #define HR_WIDTH 40
@@ -20,8 +22,11 @@ typedef struct {
 /* Forward declarations */
 static void FlushText(HtmlParser *p);
 static void EmitChar(HtmlParser *p, char c);
+static void EmitCString(HtmlParser *p, const char *s);
 static void EmitString(HtmlParser *p, const char *s, short len);
 static void EmitNewline(HtmlParser *p);
+static void EnsureLineStarted(HtmlParser *p);
+static void EmitIndent(HtmlParser *p, short count);
 static void GetCurrentStyle(HtmlParser *p, TextStyle *ts);
 static StScrpHandle NewStyleScrap(WindowPtr win, const TextStyle *ts);
 static void HandleOpenTag(HtmlParser *p, const char *tag, short len);
@@ -33,11 +38,21 @@ static long CurrentOutputOffset(const HtmlParser *p);
 static char *ExtractAttributeValue(const char *tag, short len, const char *name);
 static Boolean AppendLinkRange(HtmlParser *p, long startOffset, long endOffset,
 	char *href);
+static Boolean AppendAnchorTarget(HtmlParser *p, long offset, char *name);
 static short CurrentHeadingLevel(const HtmlParser *p);
 static void PushHeading(HtmlParser *p, short level);
 static void PopHeading(HtmlParser *p, short level);
+static HtmlListState *CurrentListState(HtmlParser *p);
+static void PushList(HtmlParser *p, Boolean ordered);
+static void PopList(HtmlParser *p);
 static void IncrementDepth(short *depth);
 static void DecrementDepth(short *depth);
+static void AdjustBlockIndent(HtmlParser *p, short delta);
+static void RegisterAnchorFromValue(HtmlParser *p, char *name);
+static void RegisterTagAnchors(HtmlParser *p, const char *tag, short len);
+static char *ImageSourceBasename(const char *src);
+static void EmitBracketedText(HtmlParser *p, const char *text);
+static void EmitImageFallback(HtmlParser *p, const char *tag, short len);
 
 /* Case-insensitive tag comparison */
 static Boolean TagEquals(const char *tagBuf, short tagLen, const char *name)
@@ -155,6 +170,27 @@ static Boolean AppendLinkRange(HtmlParser *p, long startOffset, long endOffset,
 	return true;
 }
 
+static Boolean AppendAnchorTarget(HtmlParser *p, long offset, char *name)
+{
+	HtmlAnchorTarget *newAnchors;
+	short newCapacity;
+
+	if (!name || !name[0]) return false;
+
+	if (p->anchorCount >= p->anchorCapacity) {
+		newCapacity = p->anchorCapacity ? p->anchorCapacity * 2 : 8;
+		newAnchors = realloc(p->anchors, sizeof(HtmlAnchorTarget) * newCapacity);
+		if (!newAnchors) return false;
+		p->anchors = newAnchors;
+		p->anchorCapacity = newCapacity;
+	}
+
+	p->anchors[p->anchorCount].offset = offset;
+	p->anchors[p->anchorCount].name = name;
+	p->anchorCount++;
+	return true;
+}
+
 static short CurrentHeadingLevel(const HtmlParser *p)
 {
 	if (p->headingDepth <= 0) return 0;
@@ -185,6 +221,27 @@ static void PopHeading(HtmlParser *p, short level)
 	}
 }
 
+static HtmlListState *CurrentListState(HtmlParser *p)
+{
+	if (p->listDepth <= 0) return NULL;
+	return &p->listStack[p->listDepth - 1];
+}
+
+static void PushList(HtmlParser *p, Boolean ordered)
+{
+	short maxDepth = (short)(sizeof(p->listStack) / sizeof(p->listStack[0]));
+
+	if (p->listDepth >= maxDepth) return;
+	p->listStack[p->listDepth].ordered = ordered;
+	p->listStack[p->listDepth].ordinal = 0;
+	p->listDepth++;
+}
+
+static void PopList(HtmlParser *p)
+{
+	if (p->listDepth > 0) p->listDepth--;
+}
+
 static void IncrementDepth(short *depth)
 {
 	if (*depth < 32767) (*depth)++;
@@ -193,6 +250,121 @@ static void IncrementDepth(short *depth)
 static void DecrementDepth(short *depth)
 {
 	if (*depth > 0) (*depth)--;
+}
+
+static void AdjustBlockIndent(HtmlParser *p, short delta)
+{
+	long next = p->blockIndent + delta;
+
+	if (next < 0) next = 0;
+	if (next > 32767) next = 32767;
+	p->blockIndent = (short)next;
+}
+
+/* A new description or term implicitly closes the previous one at this level. */
+static void SetDescriptionIndent(HtmlParser *p, Boolean open)
+{
+	if (p->dlDepth >= (short)SIZE(p->descriptionOpen)) return;
+	if (p->descriptionOpen[p->dlDepth] == open) return;
+	p->descriptionOpen[p->dlDepth] = open;
+	AdjustBlockIndent(p, open ? 4 : -4);
+}
+
+static void RegisterAnchorFromValue(HtmlParser *p, char *name)
+{
+	if (!name) return;
+	if (!AppendAnchorTarget(p, CurrentOutputOffset(p), name)) {
+		free(name);
+	}
+}
+
+static void RegisterTagAnchors(HtmlParser *p, const char *tag, short len)
+{
+	char *id = ExtractAttributeValue(tag, len, "id");
+	char *name = NULL;
+	short tagNameLen = TagNameLength(tag, len);
+
+	if (TagEquals(tag, tagNameLen, "a")) {
+		name = ExtractAttributeValue(tag, len, "name");
+	}
+
+	RegisterAnchorFromValue(p, name);
+	RegisterAnchorFromValue(p, id);
+}
+
+static char *ImageSourceBasename(const char *src)
+{
+	const char *start, *end, *sep;
+	long len;
+	char *base;
+
+	if (!src || !src[0]) return NULL;
+
+	end = src + strlen(src);
+	{
+		const char *cut = strchr(src, '?');
+		const char *frag = strchr(src, '#');
+		if (cut && cut < end) end = cut;
+		if (frag && frag < end) end = frag;
+	}
+
+	start = src;
+	for (sep = src; sep < end; sep++) {
+		if (*sep == '/' || *sep == ':') start = sep + 1;
+	}
+
+	len = end - start;
+	if (len <= 0) return NULL;
+
+	base = malloc(len + 1);
+	if (!base) return NULL;
+	memcpy(base, start, len);
+	base[len] = '\0';
+	return base;
+}
+
+static void EmitBracketedText(HtmlParser *p, const char *text)
+{
+	if (!text || !text[0]) return;
+	EmitChar(p, '[');
+	EmitCString(p, text);
+	EmitChar(p, ']');
+}
+
+static void EmitImageFallback(HtmlParser *p, const char *tag, short len)
+{
+	char *alt = ExtractAttributeValue(tag, len, "alt");
+	char *title = NULL;
+	char *src = NULL;
+	char *basename = NULL;
+
+	if (alt && alt[0]) {
+		EmitCString(p, alt);
+		free(alt);
+		return;
+	}
+	if (alt) free(alt);
+
+	title = ExtractAttributeValue(tag, len, "title");
+	if (title && title[0]) {
+		EmitBracketedText(p, title);
+		free(title);
+		return;
+	}
+	if (title) free(title);
+
+	src = ExtractAttributeValue(tag, len, "src");
+	basename = ImageSourceBasename(src);
+	if (src) free(src);
+
+	if (basename && basename[0]) {
+		EmitBracketedText(p, basename);
+		free(basename);
+		return;
+	}
+	if (basename) free(basename);
+
+	EmitCString(p, "[image]");
 }
 
 /* Flush the text buffer into TextEdit with current style */
@@ -309,6 +481,47 @@ static StScrpHandle NewStyleScrap(WindowPtr win, const TextStyle *ts)
 	return (StScrpHandle)h;
 }
 
+/* Indentation consumes the same TextEdit budget as visible text. */
+static Boolean ReserveTextByte(HtmlParser *p)
+{
+	if (p->textBufLen >= (short)sizeof(p->textBuf) ||
+		CurrentOutputOffset(p) >= MAX_INSERT) {
+		FlushText(p);
+	}
+	return p->totalInserted < MAX_INSERT;
+}
+
+static void EnsureLineStarted(HtmlParser *p)
+{
+	short i;
+
+	if (!p->needsNewline) return;
+
+	p->needsNewline = false;
+	if (!(p->textBufLen == 0 && p->totalInserted == 0)) {
+		if (!ReserveTextByte(p)) return;
+		p->textBuf[p->textBufLen++] = '\r';
+		p->lastWasSpace = true;
+	}
+
+	for (i = 0; i < p->blockIndent; i++) {
+		if (!ReserveTextByte(p)) return;
+		p->textBuf[p->textBufLen++] = ' ';
+	}
+}
+
+static void EmitIndent(HtmlParser *p, short count)
+{
+	short i;
+
+	EnsureLineStarted(p);
+	for (i = 0; i < count; i++) {
+		if (!ReserveTextByte(p)) return;
+		p->textBuf[p->textBufLen++] = ' ';
+	}
+	p->lastWasSpace = true;
+}
+
 /* Emit a single character, respecting whitespace collapsing */
 static void EmitChar(HtmlParser *p, char c)
 {
@@ -336,24 +549,21 @@ static void EmitChar(HtmlParser *p, char c)
 
 	/* Emit pending newline before non-whitespace content */
 	if (p->needsNewline && c != ' ') {
-		p->needsNewline = false;
-		if (p->textBufLen > 0 || p->totalInserted > 0) {
-			if (p->textBufLen >= (short)(sizeof(p->textBuf) - 1)) {
-				FlushText(p);
-			}
-			p->textBuf[p->textBufLen++] = '\r';
-			p->lastWasSpace = true;
-		}
+		EnsureLineStarted(p);
 	}
 
-	if (p->textBufLen >= (short)sizeof(p->textBuf)) {
-		FlushText(p);
-	}
+	if (!ReserveTextByte(p)) return;
 	if (p->activeLinkHref && !p->activeLinkHasStart) {
 		p->activeLinkStart = CurrentOutputOffset(p);
 		p->activeLinkHasStart = true;
 	}
 	p->textBuf[p->textBufLen++] = c;
+}
+
+static void EmitCString(HtmlParser *p, const char *s)
+{
+	if (!s) return;
+	EmitString(p, s, (short)strlen(s));
 }
 
 static void EmitString(HtmlParser *p, const char *s, short len)
@@ -417,17 +627,29 @@ static void HandleEntity(HtmlParser *p)
 static void HandleOpenTag(HtmlParser *p, const char *tag, short len)
 {
 	short tagNameLen = TagNameLength(tag, len);
+	HtmlListState *listState;
 	char *href;
 
 	/* Strip trailing '/' for self-closing tags */
 	if (len > 0 && tag[len - 1] == '/') len--;
+	tagNameLen = TagNameLength(tag, len);
+	RegisterTagAnchors(p, tag, len);
 
 	/* Block elements emit newlines */
 	if (TagEquals(tag, tagNameLen, "p") ||
 		TagEquals(tag, tagNameLen, "div") ||
-		TagEquals(tag, tagNameLen, "br") ||
-		TagEquals(tag, tagNameLen, "tr")) {
+		TagEquals(tag, tagNameLen, "br")) {
 		FlushText(p);
+		EmitNewline(p);
+	} else if (TagEquals(tag, tagNameLen, "table") ||
+		TagEquals(tag, tagNameLen, "dl")) {
+		FlushText(p);
+		if (TagEquals(tag, tagNameLen, "table")) {
+			IncrementDepth(&p->tableDepth);
+			p->tableRowCellCount = 0;
+		} else {
+			IncrementDepth(&p->dlDepth);
+		}
 		EmitNewline(p);
 	} else if (TagEquals(tag, tagNameLen, "h1")) {
 		FlushText(p);
@@ -460,18 +682,37 @@ static void HandleOpenTag(HtmlParser *p, const char *tag, short len)
 		for (i = 0; i < HR_WIDTH; i++) EmitChar(p, '-');
 		EmitNewline(p);
 	} else if (TagEquals(tag, tagNameLen, "li")) {
+		char numberBuf[16];
+
 		FlushText(p);
 		EmitNewline(p);
-		if (p->listDepth > 1) {
-			EmitChar(p, ' ');
+		EmitIndent(p, (short)((p->listDepth > 1) ? (p->listDepth - 1) * 2 : 0));
+		listState = CurrentListState(p);
+		if (listState && listState->ordered) {
+			listState->ordinal++;
+			snprintf(numberBuf, sizeof(numberBuf), "%d. ", listState->ordinal);
+			EmitCString(p, numberBuf);
+		} else {
+			EmitChar(p, BULLET_CHAR);
 			EmitChar(p, ' ');
 		}
-		EmitChar(p, BULLET_CHAR);
-		EmitChar(p, ' ');
 	} else if (TagEquals(tag, tagNameLen, "ul") || TagEquals(tag, tagNameLen, "ol")) {
 		FlushText(p);
-		p->listDepth++;
+		PushList(p, TagEquals(tag, tagNameLen, "ol"));
 		EmitNewline(p);
+	} else if (TagEquals(tag, tagNameLen, "dt") || TagEquals(tag, tagNameLen, "dd")) {
+		FlushText(p);
+		SetDescriptionIndent(p, TagEquals(tag, tagNameLen, "dd"));
+		EmitNewline(p);
+	} else if (TagEquals(tag, tagNameLen, "blockquote")) {
+		FlushText(p);
+		EmitNewline(p);
+		IncrementDepth(&p->blockquoteDepth);
+		AdjustBlockIndent(p, 2);
+	} else if (TagEquals(tag, tagNameLen, "address")) {
+		FlushText(p);
+		EmitNewline(p);
+		IncrementDepth(&p->italicDepth);
 	} else if (TagEquals(tag, tagNameLen, "b") || TagEquals(tag, tagNameLen, "strong")) {
 		FlushText(p);
 		IncrementDepth(&p->boldDepth);
@@ -484,12 +725,14 @@ static void HandleOpenTag(HtmlParser *p, const char *tag, short len)
 		IncrementDepth(&p->underlineDepth);
 	} else if (TagEquals(tag, tagNameLen, "a")) {
 		FlushText(p);
-		IncrementDepth(&p->underlineDepth);
 		href = ExtractAttributeValue(tag, len, "href");
-		if (p->activeLinkHref) free(p->activeLinkHref);
-		p->activeLinkHref = href;
-		p->activeLinkHasStart = false;
-		p->activeLinkStart = CurrentOutputOffset(p);
+		if (href) {
+			IncrementDepth(&p->underlineDepth);
+			if (p->activeLinkHref) free(p->activeLinkHref);
+			p->activeLinkHref = href;
+			p->activeLinkHasStart = false;
+			p->activeLinkStart = CurrentOutputOffset(p);
+		}
 	} else if (TagEquals(tag, tagNameLen, "pre")) {
 		FlushText(p);
 		IncrementDepth(&p->preDepth);
@@ -509,13 +752,20 @@ static void HandleOpenTag(HtmlParser *p, const char *tag, short len)
 		p->inTitle = true;
 		p->titleBufLen = 0;
 	} else if (TagEquals(tag, tagNameLen, "img")) {
-		EmitChar(p, '[');
-		EmitChar(p, 'i');
-		EmitChar(p, 'm');
-		EmitChar(p, 'g');
-		EmitChar(p, ']');
+		EmitImageFallback(p, tag, len);
+	} else if (TagEquals(tag, tagNameLen, "tr")) {
+		FlushText(p);
+		p->tableRowCellCount = 0;
+		EmitNewline(p);
 	} else if (TagEquals(tag, tagNameLen, "td") || TagEquals(tag, tagNameLen, "th")) {
-		EmitChar(p, '\t');
+		if (p->tableDepth > 0 && p->tableRowCellCount > 0) {
+			EmitCString(p, " | ");
+		}
+		if (p->tableDepth > 0) p->tableRowCellCount++;
+		if (TagEquals(tag, tagNameLen, "th")) {
+			FlushText(p);
+			IncrementDepth(&p->boldDepth);
+		}
 	}
 }
 
@@ -548,6 +798,29 @@ static void HandleCloseTag(HtmlParser *p, const char *tag, short len)
 		EmitNewline(p);
 	} else if (TagEquals(tag, len, "p") || TagEquals(tag, len, "div")) {
 		FlushText(p);
+		EmitNewline(p);
+	} else if (TagEquals(tag, len, "table") || TagEquals(tag, len, "dl")) {
+		FlushText(p);
+		if (TagEquals(tag, len, "table")) {
+			if (p->tableDepth > 0) p->tableDepth--;
+			p->tableRowCellCount = 0;
+		} else {
+			SetDescriptionIndent(p, false);
+			DecrementDepth(&p->dlDepth);
+		}
+		EmitNewline(p);
+	} else if (TagEquals(tag, len, "dd")) {
+		FlushText(p);
+		SetDescriptionIndent(p, false);
+		EmitNewline(p);
+	} else if (TagEquals(tag, len, "blockquote")) {
+		FlushText(p);
+		DecrementDepth(&p->blockquoteDepth);
+		AdjustBlockIndent(p, -2);
+		EmitNewline(p);
+	} else if (TagEquals(tag, len, "address")) {
+		FlushText(p);
+		DecrementDepth(&p->italicDepth);
 		EmitNewline(p);
 	} else if (TagEquals(tag, len, "b") || TagEquals(tag, len, "strong")) {
 		FlushText(p);
@@ -586,8 +859,11 @@ static void HandleCloseTag(HtmlParser *p, const char *tag, short len)
 		DecrementDepth(&p->monospaceDepth);
 	} else if (TagEquals(tag, len, "ul") || TagEquals(tag, len, "ol")) {
 		FlushText(p);
-		if (p->listDepth > 0) p->listDepth--;
+		PopList(p);
 		EmitNewline(p);
+	} else if (TagEquals(tag, len, "th")) {
+		FlushText(p);
+		DecrementDepth(&p->boldDepth);
 	} else if (TagEquals(tag, len, "script")) {
 		p->inScript = false;
 	} else if (TagEquals(tag, len, "style")) {
@@ -595,15 +871,12 @@ static void HandleCloseTag(HtmlParser *p, const char *tag, short len)
 	} else if (TagEquals(tag, len, "title")) {
 		p->inTitle = false;
 		if (p->titleBufLen > 0 && p->window) {
-			Str255 pTitle;
-			short tLen = p->titleBufLen;
-			if (tLen > 255) tLen = 255;
-			pTitle[0] = tLen;
-			memcpy(pTitle + 1, p->titleBuf, tLen);
-			SetWTitle(p->window, pTitle);
+			PageWindowSetDocumentTitle(p->window, p->titleBuf,
+				p->titleBufLen);
 		}
 	} else if (TagEquals(tag, len, "tr")) {
 		FlushText(p);
+		p->tableRowCellCount = 0;
 		EmitNewline(p);
 	}
 }
@@ -623,6 +896,7 @@ void HtmlParserFeed(HtmlParser *p, const char *data, short len)
 	for (i = 0; i < len; i++) {
 		char c = data[i];
 
+		if (p->totalInserted >= MAX_INSERT) break;
 		switch (p->state) {
 		case PS_TEXT:
 			if (p->inScript || p->inStyle) {
@@ -768,4 +1042,12 @@ void HtmlParserDispose(HtmlParser *p)
 		free(p->activeLinkHref);
 		p->activeLinkHref = NULL;
 	}
+
+	for (i = 0; i < p->anchorCount; i++) {
+		free(p->anchors[i].name);
+	}
+	free(p->anchors);
+	p->anchors = NULL;
+	p->anchorCount = 0;
+	p->anchorCapacity = 0;
 }
