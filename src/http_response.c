@@ -8,6 +8,10 @@ long HTTPFindHeaderEnd(const char *buf, long len)
 
 	for (i = 0; i < len; i++) {
 		if (buf[i] == '\r' || buf[i] == '\n') {
+			/* A split CRLF must not leave the final LF in the body. */
+			if (buf[i] == '\r' && i + 1 == len && i > 0 && buf[i - 1] == '\n') {
+				return -1;
+			}
 			if (buf[i] == '\r' && i + 1 < len && buf[i + 1] == '\n') {
 				i++;
 			}
@@ -104,4 +108,12 @@ unsigned short HTTPClipBodyBytes(long contentLength, long bodyBytesRead,
 	if (remaining <= 0) return 0;
 	if (bytesRead > remaining) return (unsigned short)remaining;
 	return bytesRead;
+}
+
+bool HTTPResponseComplete(bool headersComplete, long contentLength,
+		long bodyBytesRead, bool atEOF)
+{
+	if (!headersComplete) return false;
+	if (contentLength < 0) return atEOF;
+	return bodyBytesRead >= contentLength;
 }

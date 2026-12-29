@@ -40,6 +40,59 @@ static int Check(int condition, const char *message)
 	return 0;
 }
 
+static int CheckReadBoundaries(void)
+{
+	const long total = (long)strlen(kHelloResponse);
+	const long expectedHeader = (long)(strstr(kHelloResponse, "\r\n\r\n") -
+			kHelloResponse) + 4;
+	char received[sizeof kHelloResponse];
+	long split;
+
+	for (split = 0; split <= total; split++) {
+		long headerEnd;
+		long length = -1;
+		long bodyRead = 0;
+		long offset = 0;
+		int part;
+
+		/* Fill the unread portion with bytes that cannot terminate a line. */
+		memset(received, '?', sizeof received);
+		for (part = 0; part < 2; part++) {
+			long available = part ? total : split;
+			memcpy(received + offset, kHelloResponse + offset,
+					(size_t)(available - offset));
+			headerEnd = HTTPFindHeaderEnd(received, available);
+			if (headerEnd != (available < expectedHeader ? -1 : expectedHeader)) {
+				fprintf(stderr, "FAIL: header ends at %ld with %ld bytes (want %ld)\n",
+						headerEnd, available, expectedHeader);
+				return 1;
+			}
+			if (Check(HTTPLooksLikeResponse(received, available) == (available >= 5),
+					"only a complete response signature should match")) return 1;
+			if (headerEnd >= 0) {
+				long begin = offset < headerEnd ? headerEnd : offset;
+				if (Check(HTTPParseStatusCode(received, headerEnd) == 200,
+						"status should survive fragmented reads")) return 1;
+				length = HTTPParseContentLength(received, headerEnd);
+				if (Check(length == 287, "length should survive fragmented reads")) return 1;
+				bodyRead += HTTPClipBodyBytes(length, bodyRead,
+						(unsigned short)(available - begin));
+			}
+			if (Check(bodyRead == (available > expectedHeader ? available - expectedHeader : 0),
+					"all and only body bytes should be consumed")) return 1;
+			if (Check(HTTPResponseComplete(headerEnd >= 0, length, bodyRead, false) ==
+					(available == total), "premature response completion")) return 1;
+			if (Check(HTTPResponseComplete(headerEnd >= 0, length, bodyRead, true) ==
+					(available == total), "early EOF should not complete a response")) return 1;
+			offset = available;
+		}
+		if (Check(bodyRead == length &&
+				memcmp(received + headerEnd, kHelloResponse + expectedHeader,
+					(size_t)length) == 0, "body changed at a read boundary")) return 1;
+	}
+	return 0;
+}
+
 int main(void)
 {
 	long responseLen = (long)strlen(kHelloResponse);
@@ -70,6 +123,12 @@ int main(void)
 	if (Check(HTTPClipBodyBytes(contentLength, contentLength, 1024) == 0,
 			"no bytes should remain after the full body is read")) return 1;
 
+	if (Check(HTTPFindHeaderEnd("x\n\n", 3) == 3 &&
+			HTTPFindHeaderEnd("x\r\r", 3) == 3, "single-byte newlines should work")) return 1;
+	if (Check(!HTTPResponseComplete(true, -1, 5, false) &&
+			HTTPResponseComplete(true, -1, 5, true), "close-delimited body")) return 1;
+	if (Check(HTTPResponseComplete(true, 0, 0, false), "empty body")) return 1;
+	if (CheckReadBoundaries()) return 1;
 	puts("http_response_test: ok");
 	return 0;
 }

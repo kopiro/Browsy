@@ -299,21 +299,15 @@ static short HTTPBlockingFetch(struct HTTPURIData *data)
 			}
 		}
 
-		if (headersComplete && contentLength >= 0 &&
-				bodyBytesRead >= contentLength) {
+		if (HTTPResponseComplete(headersComplete, contentLength, bodyBytesRead,
+				ioResult == connectionClosing || ioResult == connectionTerminated)) {
 			err = noErr;
 			break;
 		}
-
-		if (ioResult == noErr) {
-			continue;
-		}
-		if (ioResult == connectionClosing || ioResult == connectionTerminated) {
-			err = noErr;
+		if (ioResult != noErr) {
+			err = ioResult;
 			break;
 		}
-		err = ioResult;
-		break;
 	}
 
 done:

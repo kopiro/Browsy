@@ -10,4 +10,7 @@ bool HTTPLooksLikeResponse(const char *buf, long len);
 unsigned short HTTPClipBodyBytes(long contentLength, long bodyBytesRead,
 		unsigned short bytesRead);
 
+bool HTTPResponseComplete(bool headersComplete, long contentLength,
+		long bodyBytesRead, bool atEOF);
+
 #endif
