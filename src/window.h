@@ -20,6 +20,7 @@ typedef struct {
 	ControlHandle vScrollBar;
 	//ControlHandle toolbarBackBtn;
 	Boolean isLoading;
+	Boolean hasResponseStatus;
 	DOMDocument *document;
 } PageWindow;
 
@@ -33,6 +34,8 @@ void PageWindowActivate(PageWindow *pWin);
 void PageWindowDeactivate(PageWindow *pWin);
 void PageWindowAdjustScrollBars(PageWindow *pWin);
 void PageWindowResized(PageWindow *pWin, Rect oldPort);
+void PageWindowGetGrowBounds(Rect *bounds);
+void PageWindowSetDocumentTitle(WindowPtr win, const char *title, short len);
 void CloseAll();
 void PageWindowIdle(PageWindow *pWin);
 void PageWindowMouseDown(PageWindow* pWin, Point where, int modifiers);

@@ -45,20 +45,31 @@ void FrameAddressBar(PageWindow *pWin);
 void PageWindowDrawGrowIcon(PageWindow *pWin);
 HistoryItem *HistoryItemNewNext(HistoryItem *base);
 void DisposeHistoryItem(HistoryItem *item);
+void ClearHistoryItemTitle(HistoryItem *item);
 void DrawToolbarButtons(PageWindow *pWin);
 void HandleNavButtonClick(PageWindow *pWin, Point where);
 void PopupNavMenu(PageWindow *pWin, Rect *buttonRect);
 void DebugSave(long bytes, Ptr buffer);
 void LoadingStarted(PageWindow *pWin);
 void LoadingEnded(PageWindow *pWin);
+void PageWindowSetTitle(PageWindow *pWin, const char *title);
+void PageWindowSyncTitle(PageWindow *pWin);
 static Boolean HomePageFileExists(void);
 static char *ResolveLinkHref(const char *baseUrl, const char *href);
 static Boolean HasUriScheme(const char *uri);
 static short FindSchemeEnd(const char *uri);
+static const char *FindFragment(const char *uri);
 static char *DuplicateStringRange(const char *start, const char *end);
+static char *DuplicateUriWithoutFragment(const char *uri);
 static char *NormalizeUrlPath(const char *path);
 static char *PathDirectoryJoin(const char *basePath, const char *href);
 static const char *FindAuthorityEnd(const char *uri);
+static void SetAddressBarText(PageWindow *pWin, const char *location);
+static void CopyHistoryTitle(HistoryItem *dest, const HistoryItem *src);
+static Boolean URLsEqualWithoutFragment(const char *a, const char *b);
+static Boolean PageWindowIsLocalFragmentNavigation(PageWindow *pWin,
+	const char *newLocation);
+static Boolean PageWindowJumpToFragment(PageWindow *pWin, const char *fragment);
 static Boolean HandleContentClick(PageWindow *pWin, TEHandle te, Point where);
 static Boolean IsContentLinkAtPoint(PageWindow *pWin, TEHandle te, Point where);
 
@@ -84,6 +95,17 @@ void InitPageWindows() {
 	// left top right bottom
 	//SetRect(&toolbarButtonsRect, 4, 4, toolbarButtonsWidth + 4, toolbarHeight);
 	//(SICNHand) GetResource('SICN', mySICN);
+}
+
+void PageWindowGetGrowBounds(Rect *bounds) {
+	short menuHeight = Sys7 ? GetMBarHeight() : 20;
+	short screenWidth = qd.screenBits.bounds.right - qd.screenBits.bounds.left;
+	short screenHeight = qd.screenBits.bounds.bottom - qd.screenBits.bounds.top;
+
+	bounds->top = 100;
+	bounds->left = 150;
+	bounds->bottom = screenHeight - (menuHeight << 1);
+	bounds->right = screenWidth - 20;
 }
 
 PageWindow* GetPageWindow(WindowPtr win) {
@@ -139,13 +161,19 @@ PageWindow* NewPageWindow() {
 	WindowPtr window = GetNewWindow(defaultWindow, nil, (WindowPtr)-1L);
 	TEHandle addressBarTE, contentTE, statusTE;
 	TEPtr te;
-	Rect destRect, viewRect, scrollRect, pr;
+	Rect destRect, viewRect, scrollRect, pr, growBounds;
+	short windowTop;
 
 	h = NewHandle(sizeof(PageWindow));
 	if (!h) return nil;
 	MoveHHi(h);
 	HLock(h);
 	pWin = (PageWindow *) *h;
+
+	PageWindowGetGrowBounds(&growBounds);
+	windowTop = Sys7 ? GetMBarHeight() : 20;
+	MoveWindow(window, qd.screenBits.bounds.left, qd.screenBits.bounds.top + windowTop, false);
+	SizeWindow(window, growBounds.right, growBounds.bottom, false);
 
 	SetPort(window);
 	pr = window->portRect;
@@ -237,9 +265,11 @@ PageWindow* NewPageWindow() {
 	pWin->focusTE = NULL;
 	pWin->history = NULL;
 	pWin->isLoading = false;
+	pWin->hasResponseStatus = false;
 	pWin->document = NULL;
 	pWin->uri = NULL;
 
+	PageWindowSyncTitle(pWin);
 	FrameAddressBar(pWin);
 	PageWindowAdjustScrollBars(pWin);
 	DrawToolbarButtons(pWin);
@@ -347,7 +377,7 @@ void PageWindowIdle(PageWindow *pWin) {
 	//if (FindControl(mouse, win, &ch))
 
 	if (PtInRect(mouse, &(*(pWin->addressBarTE))->viewRect)) {
-		cursor = *GetCursor(iBeamCursor);
+		cursor = pWin->isLoading ? &qd.arrow : *GetCursor(iBeamCursor);
 	} else if (PtInRect(mouse, &(*(pWin->contentTE))->viewRect)) {
 		if (IsContentLinkAtPoint(pWin, pWin->contentTE, mouse)) {
 			cursorHandle = GetCursor(handCursor);
@@ -433,6 +463,7 @@ void PageWindowMouseDown(PageWindow *pWin, Point where, int modifiers) {
 		if (PtInRect(where, &toolbarButtonsRect)) {
 			HandleNavButtonClick(pWin, where);
 		} else if (PtInRect(where, &((*(te = pWin->addressBarTE))->viewRect))) {
+			if (pWin->isLoading) return;
 			// click in address bar
 			//te = pWin->addressBarTE;
 			PageWindowFocusTE(pWin, te);
@@ -532,6 +563,12 @@ static Boolean HasUriScheme(const char *uri)
 	return FindSchemeEnd(uri) > 0;
 }
 
+static const char *FindFragment(const char *uri)
+{
+	if (!uri) return NULL;
+	return strchr(uri, '#');
+}
+
 static char *DuplicateStringRange(const char *start, const char *end)
 {
 	long len;
@@ -544,6 +581,15 @@ static char *DuplicateStringRange(const char *start, const char *end)
 	memcpy(copy, start, len);
 	copy[len] = '\0';
 	return copy;
+}
+
+static char *DuplicateUriWithoutFragment(const char *uri)
+{
+	const char *fragment = FindFragment(uri);
+
+	if (!uri) return NULL;
+	if (fragment) return DuplicateStringRange(uri, fragment);
+	return DuplicateStringRange(uri, uri + strlen(uri));
 }
 
 static const char *FindAuthorityEnd(const char *uri)
@@ -603,6 +649,78 @@ static char *NormalizeUrlPath(const char *path)
 	return normalized;
 }
 
+static void SetAddressBarText(PageWindow *pWin, const char *location)
+{
+	short len = location ? strlen(location) : 0;
+	Ptr text = (Ptr)(location ? location : "");
+
+	TESetText(text, len, pWin->addressBarTE);
+	InvalRect(&(*pWin->addressBarTE)->viewRect);
+}
+
+static void CopyHistoryTitle(HistoryItem *dest, const HistoryItem *src)
+{
+	size_t len;
+
+	if (!dest || !src || !src->title || dest->title) return;
+	len = strlen(src->title);
+	dest->title = malloc(len + 1);
+	if (!dest->title) return;
+	memcpy(dest->title, src->title, len + 1);
+}
+
+static Boolean URLsEqualWithoutFragment(const char *a, const char *b)
+{
+	char *left, *right;
+	Boolean matches;
+
+	left = DuplicateUriWithoutFragment(a);
+	right = DuplicateUriWithoutFragment(b);
+	if (!left || !right) {
+		free(left);
+		free(right);
+		return false;
+	}
+
+	matches = strcmp(left, right) == 0;
+	free(left);
+	free(right);
+	return matches;
+}
+
+static Boolean PageWindowIsLocalFragmentNavigation(PageWindow *pWin,
+	const char *newLocation)
+{
+	const char *fragment;
+
+	if (!pWin || !pWin->document || !pWin->history || pWin->isLoading) return false;
+
+	fragment = FindFragment(newLocation);
+	if (!fragment || !fragment[1]) return false;
+	if (strcmp(pWin->history->address, newLocation) == 0) return false;
+
+	return URLsEqualWithoutFragment(pWin->history->address, newLocation);
+}
+
+static Boolean PageWindowJumpToFragment(PageWindow *pWin, const char *fragment)
+{
+	long offset;
+	TEHandle te;
+
+	if (!pWin || !pWin->document || !fragment || !fragment[0]) return false;
+
+	offset = DOMDocumentGetAnchorOffset(pWin->document, fragment);
+	if (offset < 0) return false;
+	if (offset > 32767L) offset = 32767L;
+
+	te = pWin->contentTE;
+	TESetSelect((short)offset, (short)offset, te);
+	TESelView(te);
+	PageWindowAdjustScrollBars(pWin);
+	InvalRect(&(*te)->viewRect);
+	return true;
+}
+
 static char *PathDirectoryJoin(const char *basePath, const char *href)
 {
 	const char *lastSlash;
@@ -646,9 +764,17 @@ static char *ResolveLinkHref(const char *baseUrl, const char *href)
 	if (schemeEnd < 0) return url_sanitize((char *)href);
 
 	if (href[0] == '#' || href[0] == '?') {
-		sanitized = malloc(strlen(baseUrl) + strlen(href) + 1);
+		const char *baseEnd = baseUrl + strlen(baseUrl);
+		const char *fragmentStart = FindFragment(baseUrl);
+		const char *queryStart = strchr(baseUrl, '?');
+
+		if (fragmentStart && fragmentStart < baseEnd) baseEnd = fragmentStart;
+		if (href[0] == '?' && queryStart && queryStart < baseEnd) baseEnd = queryStart;
+
+		sanitized = malloc((baseEnd - baseUrl) + strlen(href) + 1);
 		if (!sanitized) return NULL;
-		strcpy(sanitized, baseUrl);
+		memcpy(sanitized, baseUrl, baseEnd - baseUrl);
+		sanitized[baseEnd - baseUrl] = '\0';
 		strcat(sanitized, href);
 		return sanitized;
 	}
@@ -898,26 +1024,35 @@ void PopupNavMenu(PageWindow *pWin, Rect *buttonRect) {
 
 void PageWindowStop(PageWindow *pWin) {
 	if (pWin->uri) {
+		Boolean wasLoading = pWin->isLoading;
 		URIClose(pWin->uri);
 		// free?
 		pWin->uri = NULL;
-		LoadingEnded(pWin);
+		if (wasLoading) {
+			LoadingEnded(pWin);
+			PageWindowSetStatus(pWin, "Stopped");
+		}
 	}
 }
 
 void PageWindowNavigate(PageWindow *pWin, char *location) {
 	HistoryItem *historyItem;
+	HistoryItem *currentHistory;
 	char *newLocation = url_sanitize(location);
+	const char *fragment;
+	Boolean keepLocation = false;
+	Boolean localFragment;
 	short len;
 	if (!newLocation) {
 		ErrorAlert("Unable to copy URI");
 		return;
 	}
 
+	currentHistory = pWin->history;
+	localFragment = PageWindowIsLocalFragmentNavigation(pWin, newLocation);
 	len = strlen(newLocation);
 
-	TESetText(newLocation, len, pWin->addressBarTE);
-	InvalRect(&(*pWin->addressBarTE)->viewRect);
+	SetAddressBarText(pWin, newLocation);
 
 	// don't put a new history item for the same address
 	if (!pWin->history ||
@@ -925,8 +1060,10 @@ void PageWindowNavigate(PageWindow *pWin, char *location) {
 		historyItem = HistoryItemNewNext(pWin->history);
 		if (historyItem) {
 			historyItem->address = newLocation;
+			if (localFragment) CopyHistoryTitle(historyItem, currentHistory);
 			//historyItem->title = "Title";
 			pWin->history = historyItem;
+			keepLocation = true;
 			//PageWindowSetStatus(pWin, pWin->location);
 		}
 	}
@@ -934,16 +1071,28 @@ void PageWindowNavigate(PageWindow *pWin, char *location) {
 	// redraw buttons
 	InvalRect(&toolbarButtonsRect);
 
+	if (localFragment) {
+		fragment = FindFragment(newLocation);
+		if (fragment) {
+			PageWindowJumpToFragment(pWin, fragment + 1);
+		}
+		if (!keepLocation) free(newLocation);
+		return;
+	}
+
 	// cancel previous request
 	PageWindowStop(pWin);
 
 	pWin->uri = NewURI(newLocation);
 	if (!pWin->uri) {
+		if (!keepLocation) free(newLocation);
 		ErrorAlert("Unable to create URI request.");
 		return;
 	}
+	LoadingStarted(pWin);
 	URIConsume(pWin->uri, &PageURIConsumer, pWin);
 	URIGet(pWin->uri);
+	if (!keepLocation) free(newLocation);
 }
 
 /*
@@ -992,6 +1141,13 @@ void DisposeHistoryItem(HistoryItem *item) {
 	}
 }
 
+void ClearHistoryItemTitle(HistoryItem *item)
+{
+	if (!item || !item->title) return;
+	free(item->title);
+	item->title = NULL;
+}
+
 /* Allocate a packed Handle: HistoryItem struct + address string inline */
 HistoryItem *HistoryItemNewNext(HistoryItem *base) {
 	HistoryItem *curr, *next, *newNext;
@@ -1028,6 +1184,7 @@ void PageWindowKeyDown(PageWindow *pWin, char theChar) {
 
 	if (pWin->focusTE == pWin->contentTE) {
 	} else if (pWin->focusTE == pWin->addressBarTE) {
+		if (pWin->isLoading) return;
 		switch(theChar) {
 			case '\r':
 			case '\n':
@@ -1088,6 +1245,58 @@ void FrameAddressBar(PageWindow *pWin) {
 	frame.bottom += 2;
 	SetPort(pWin->window);
 	FrameRect(&frame);
+}
+
+void PageWindowSetTitle(PageWindow *pWin, const char *title)
+{
+	Str255 pTitle;
+	short len;
+
+	if (!pWin || !pWin->window) return;
+	if (!title || !title[0]) title = "Browsy";
+
+	len = strlen(title);
+	if (len > 255) len = 255;
+	pTitle[0] = len;
+	memcpy(pTitle + 1, title, len);
+	SetWTitle(pWin->window, pTitle);
+}
+
+void PageWindowSyncTitle(PageWindow *pWin)
+{
+	const char *title = "Browsy";
+
+	if (!pWin) return;
+
+	if (pWin->isLoading) {
+		title = "Loading...";
+	} else if (pWin->history && pWin->history->title
+			&& pWin->history->title[0]) {
+		title = pWin->history->title;
+	} else if (pWin->history && pWin->history->address
+			&& pWin->history->address[0]) {
+		title = pWin->history->address;
+	}
+
+	PageWindowSetTitle(pWin, title);
+}
+
+void PageWindowSetDocumentTitle(WindowPtr win, const char *title, short len)
+{
+	PageWindow *pWin = GetPageWindow(win);
+	char *copy;
+
+	if (!pWin || !pWin->history || !title || len <= 0) return;
+
+	copy = malloc(len + 1);
+	if (!copy) return;
+
+	memcpy(copy, title, len);
+	copy[len] = '\0';
+
+	ClearHistoryItemTitle(pWin->history);
+	pWin->history->title = copy;
+	PageWindowSetTitle(pWin, copy);
 }
 
 void PageWindowSetStatus(PageWindow *pWin, char *status) {
@@ -1330,12 +1539,20 @@ void DebugSave(long bytes, Ptr buffer) {
 }
 
 void LoadingStarted(PageWindow *pWin) {
+	ClearHistoryItemTitle(pWin->history);
+	if (pWin->focusTE == pWin->addressBarTE) {
+		PageWindowFocusTE(pWin, NULL);
+	}
 	pWin->isLoading = true;
+	pWin->hasResponseStatus = false;
+	PageWindowSetStatus(pWin, "Loading...");
+	PageWindowSyncTitle(pWin);
 	DrawToolbarButtons(pWin);
 }
 
 void LoadingEnded(PageWindow *pWin) {
 	pWin->isLoading = false;
+	PageWindowSyncTitle(pWin);
 	DrawToolbarButtons(pWin);
 }
 
@@ -1344,8 +1561,10 @@ void LoadingEnded(PageWindow *pWin) {
 void PageURIOnStatus(void *obj, short httpStatus)
 {
 	PageWindow *pWin = (PageWindow *)obj;
-	pWin->location = pWin->history->address;
-	LoadingStarted(pWin);
+	if (pWin->history) {
+		pWin->location = pWin->history->address;
+	}
+	pWin->hasResponseStatus = true;
 	if (pWin->document) {
 		DisposeDOMDocument(pWin->document);
 	}
@@ -1394,9 +1613,20 @@ void PageURIOnData(void *obj, char *data, short len)
 void PageURIOnClose(void *obj, short err)
 {
 	PageWindow *pWin = (PageWindow *)obj;
+	const char *fragment;
+	if (err && !pWin->hasResponseStatus) {
+		static char statusBuf[128];
+		snprintf(statusBuf, sizeof(statusBuf), "error: %hd", err);
+		PageWindowSetStatus(pWin, statusBuf);
+	}
 	if (pWin->document) {
 		DOMDocumentFinishParse(pWin->document);
 	}
 	PageWindowAdjustScrollBars(pWin);
+	fragment = pWin->history ? FindFragment(pWin->history->address) : NULL;
+	if (fragment && fragment[1]) {
+		PageWindowJumpToFragment(pWin, fragment + 1);
+	}
+	pWin->uri = NULL;
 	LoadingEnded(pWin);
 }

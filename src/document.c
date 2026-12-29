@@ -81,3 +81,19 @@ const char *DOMDocumentGetLinkAtOffset(DOMDocument *doc, long offset)
 
 	return NULL;
 }
+
+long DOMDocumentGetAnchorOffset(DOMDocument *doc, const char *name)
+{
+	short i;
+
+	if (!doc || !name || !name[0]) return -1;
+
+	for (i = 0; i < doc->parser.anchorCount; i++) {
+		HtmlAnchorTarget *anchor = &doc->parser.anchors[i];
+		if (anchor->name && strcmp(anchor->name, name) == 0) {
+			return anchor->offset;
+		}
+	}
+
+	return -1;
+}

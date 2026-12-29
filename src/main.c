@@ -154,14 +154,11 @@ void HandleMouseDown(EventRecord *event, WindowPtr topWin) {
 		case inGrow:
 			{
 				long size;
-				Rect r = qd.screenBits.bounds;
+				Rect r;
 				//GrafPtr oldPort = 0;
 				//GetPort(&oldPort);
 
-				r.top = 100;
-				r.left = 150;
-				r.bottom -= (Sys7 ? GetMBarHeight() : 20) << 1;
-				r.right -= 20;
+				PageWindowGetGrowBounds(&r);
 				//SetRect(&r, MaxWindowWidth+SBarSize-1, 64,
 					//MaxWindowWidth+SBarSize-1, gMaxHeight);
 

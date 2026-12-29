@@ -5,7 +5,7 @@
 #ifndef __ADDRESSXLATION__
 #define __ADDRESSXLATION__
 
-#include "MacTCP.h"
+#include <Multiverse.h>
 
 #define NUM_ALT_ADDRS 4
 

@@ -61,10 +61,6 @@
 #endif
 
 
-#ifndef __MACTCP__
-#include "MacTCP.h"
-#endif
-
 #ifndef __ADDRESSXLATION__
 #include "AddressXlation.h"
 #endif

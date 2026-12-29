@@ -7,7 +7,7 @@
 #include <OSUtils.h>
 #include "Browsy.h"
 #include "AddressXlation.h"
-#include "MacTCP.h"
+#include <stddef.h>
 #include "stream.h"
 #include "utils.h"
 #include "uri.h"
@@ -16,6 +16,12 @@
 #include "uri/http.h"
 
 #define HTTP_UA "Browsy/" BROWSY_VERSION " (Macintosh; N; 68K)"
+/* MacTCP reads these offsets directly in the 68k parameter block. */
+_Static_assert(offsetof(TCPiopb, ioResult) == 16, "MacTCP ioResult offset");
+_Static_assert(offsetof(TCPiopb, tcpStream) == 28, "MacTCP stream offset");
+_Static_assert(offsetof(TCPiopb, csParam) == 32, "MacTCP parameter offset");
+_Static_assert(sizeof(wdsEntry) == 6, "MacTCP write descriptor size");
+
 #define HTTP_CREATE_BUF_SIZE 4096
 #define HTTP_RECV_BUF_SIZE 1024
 #define HTTP_HEADER_BUF_SIZE 8192
@@ -155,7 +161,7 @@ static short HTTPBlockingFetch(struct HTTPURIData *data)
 	char recvBuf[HTTP_RECV_BUF_SIZE];
 	char reqMsg[512];
 	wdsEntry wds[2];
-	short reqLen;
+	int reqLen;
 	char *headerBuf = NULL;
 	long headerLen = 0;
 	long contentLength = -1;
@@ -182,7 +188,7 @@ static short HTTPBlockingFetch(struct HTTPURIData *data)
 			"User-Agent: " HTTP_UA "\r\n"
 			"\r\n",
 			data->path, data->host);
-	if (reqLen <= 0 || reqLen >= sizeof reqMsg) {
+	if (reqLen <= 0 || (size_t)reqLen >= sizeof reqMsg) {
 		alertf("request truncated");
 		return -1;
 	}

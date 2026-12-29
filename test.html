@@ -27,6 +27,16 @@
       <li>List item 1</li>
       <li>List item 2</li>
     </ol>
+    <h3>Nested lists</h3>
+    <ol>
+      <li>Outer ordered
+        <ul>
+          <li>Nested bullet</li>
+          <li>Nested bullet 2</li>
+        </ul>
+      </li>
+      <li>Outer ordered 2</li>
+    </ol>
     <h3>Definition list</h3>
     <dl>
       <dt>Term 1</dt>
@@ -81,7 +91,34 @@
 and line breaks</pre>
     <address>Address</address>
     <blockquote>Blockquote</blockquote>
+    <h3>Fragment anchors</h3>
+    <p><a href="#fragment-target">Jump to fragment target</a></p>
+    <p><a href="#legacy-anchor">Jump to legacy named anchor</a></p>
+    <p>Spacer paragraph before the targets.</p>
+    <h3>Image fallback</h3>
+    <p><img alt="Logo" src="logo.png" /></p>
+    <p><img title="Title fallback" src="title.png" /></p>
+    <p><img src="images/photo.gif?cache=1" /></p>
+    <p><img /></p>
+    <h3>Simple table</h3>
+    <table>
+      <tr>
+        <th>Planet</th>
+        <th>Moons</th>
+      </tr>
+      <tr>
+        <td>Earth</td>
+        <td>1</td>
+      </tr>
+      <tr>
+        <td>Mars</td>
+        <td>2</td>
+      </tr>
+    </table>
     <hr />
+    <h3 id="fragment-target">Fragment target heading</h3>
+    <a name="legacy-anchor"></a>
+    <p>Legacy named anchor target.</p>
     <p>End of page</p>
   </body>
 </html>

@@ -25,6 +25,16 @@ typedef struct {
 	char *href;
 } HtmlLinkRange;
 
+typedef struct {
+	Boolean ordered;
+	short ordinal;
+} HtmlListState;
+
+typedef struct {
+	long offset;
+	char *name;
+} HtmlAnchorTarget;
+
 typedef struct HtmlParser {
 	TEHandle outputTE;
 	WindowPtr window;
@@ -59,7 +69,13 @@ typedef struct HtmlParser {
 	Boolean inTitle;
 	short headingStack[16];
 	short headingDepth;
+	HtmlListState listStack[16];
 	short listDepth;
+	short blockIndent;
+	short blockquoteDepth;
+	short ddDepth;
+	short tableDepth;
+	short tableRowCellCount;
 
 	/* Title capture */
 	char titleBuf[128];
@@ -76,6 +92,11 @@ typedef struct HtmlParser {
 	char *activeLinkHref;
 	long activeLinkStart;
 	Boolean activeLinkHasStart;
+
+	/* Anchor tracking */
+	HtmlAnchorTarget *anchors;
+	short anchorCount;
+	short anchorCapacity;
 } HtmlParser;
 
 void HtmlParserInit(HtmlParser *p, TEHandle te, WindowPtr win);
