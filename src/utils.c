@@ -281,7 +281,7 @@ static inline char is_char_urlsafe(char c) {
 	return isalnum(c) ||
 		c == '-' || c == '_' || c == '.' || c == '~' ||
 		c == ':' || c == '/' || c == '?' || c == '&' ||
-		c == '=' || c == '%' || c == ';';
+		c == '=' || c == '%' || c == ';' || c == '#';
 }
 
 /* Make sure a str is url-encoded and has a scheme */
@@ -289,12 +289,12 @@ static inline char is_char_urlsafe(char c) {
 char *url_sanitize(char *str) {
 	static const char default_scheme[] = "http://";
 	char insert_default_scheme = true;
-	short len = strlen(str) + 1;
+	size_t len = strlen(str) + 1;
 	char pchar;
 	char *pstr, *buf, *pbuf;
 
 	// calculate new string length
-	for (pstr = str; pchar = *pstr; pstr++) {
+	for (pstr = str; (pchar = *pstr) != 0; pstr++) {
 		if (!is_char_urlsafe(pchar))
 			len += 2;
 		else if (pchar == ':' && insert_default_scheme) {
@@ -314,7 +314,7 @@ char *url_sanitize(char *str) {
 		strcpy(pbuf, default_scheme);
 		pbuf += sizeof(default_scheme) - 1;
 	}
-	for (pstr = str; pchar = *pstr; pstr++) {
+	for (pstr = str; (pchar = *pstr) != 0; pstr++) {
 		if (is_char_urlsafe(pchar)) {
 			*pbuf++ = pchar;
 		} else {

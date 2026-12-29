@@ -122,6 +122,8 @@ PageWindow* GetPageWindow(WindowPtr win) {
 void ClosePageWindow(PageWindow *pWin) {
 	HistoryItem *history = pWin->history, *curr, *next;
 	Handle h = RecoverHandle((Ptr)pWin);
+	PageWindowStop(pWin);
+	if (pWin->document) DisposeDOMDocument(pWin->document);
 	TEDispose(pWin->addressBarTE);
 	TEDispose(pWin->contentTE);
 	TEDispose(pWin->statusTE);
@@ -730,7 +732,8 @@ static char *PathDirectoryJoin(const char *basePath, const char *href)
 
 	lastSlash = strrchr(basePath ? basePath : "/", '/');
 	if (!lastSlash) {
-		baseDir = DuplicateStringRange("/", "/" + 1);
+		static const char root[] = "/";
+		baseDir = DuplicateStringRange(root, root + 1);
 	} else {
 		baseDir = DuplicateStringRange(basePath, lastSlash + 1);
 	}
@@ -1025,9 +1028,10 @@ void PopupNavMenu(PageWindow *pWin, Rect *buttonRect) {
 void PageWindowStop(PageWindow *pWin) {
 	if (pWin->uri) {
 		Boolean wasLoading = pWin->isLoading;
-		URIClose(pWin->uri);
-		// free?
+		URI *request = pWin->uri;
 		pWin->uri = NULL;
+		URIClose(request);
+		free(request);
 		if (wasLoading) {
 			LoadingEnded(pWin);
 			PageWindowSetStatus(pWin, "Stopped");
@@ -1039,6 +1043,7 @@ void PageWindowNavigate(PageWindow *pWin, char *location) {
 	HistoryItem *historyItem;
 	HistoryItem *currentHistory;
 	char *newLocation = url_sanitize(location);
+	char *target;
 	const char *fragment;
 	Boolean keepLocation = false;
 	Boolean localFragment;
@@ -1083,7 +1088,10 @@ void PageWindowNavigate(PageWindow *pWin, char *location) {
 	// cancel previous request
 	PageWindowStop(pWin);
 
-	pWin->uri = NewURI(newLocation);
+	/* Only the window and history use the fragment. Providers receive the resource. */
+	target = DuplicateUriWithoutFragment(newLocation);
+	pWin->uri = target ? NewURI(target) : NULL;
+	free(target);
 	if (!pWin->uri) {
 		if (!keepLocation) free(newLocation);
 		ErrorAlert("Unable to create URI request.");
@@ -1092,6 +1100,8 @@ void PageWindowNavigate(PageWindow *pWin, char *location) {
 	LoadingStarted(pWin);
 	URIConsume(pWin->uri, &PageURIConsumer, pWin);
 	URIGet(pWin->uri);
+	/* Synchronous providers must return from their callbacks before cleanup. */
+	if (!pWin->isLoading) PageWindowStop(pWin);
 	if (!keepLocation) free(newLocation);
 }
 
@@ -1627,6 +1637,5 @@ void PageURIOnClose(void *obj, short err)
 	if (fragment && fragment[1]) {
 		PageWindowJumpToFragment(pWin, fragment + 1);
 	}
-	pWin->uri = NULL;
 	LoadingEnded(pWin);
 }

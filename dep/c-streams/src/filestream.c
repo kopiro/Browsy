@@ -227,6 +227,11 @@ void FileStreamPoll(Stream *stream, void *providerData)
 			continue;
 		}
 		pb->inQueue = false;
+		if (pb->ioParam.ioTrap == 0xA401) {
+			/* The close completion releases the queue owner. */
+			FileStreamCompleted(stream, pb);
+			return;
+		}
 		FileStreamCompleted(stream, pb);
 	}
 }

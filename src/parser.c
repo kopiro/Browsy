@@ -261,6 +261,15 @@ static void AdjustBlockIndent(HtmlParser *p, short delta)
 	p->blockIndent = (short)next;
 }
 
+/* A new description or term implicitly closes the previous one at this level. */
+static void SetDescriptionIndent(HtmlParser *p, Boolean open)
+{
+	if (p->dlDepth >= (short)SIZE(p->descriptionOpen)) return;
+	if (p->descriptionOpen[p->dlDepth] == open) return;
+	p->descriptionOpen[p->dlDepth] = open;
+	AdjustBlockIndent(p, open ? 4 : -4);
+}
+
 static void RegisterAnchorFromValue(HtmlParser *p, char *name)
 {
 	if (!name) return;
@@ -638,6 +647,8 @@ static void HandleOpenTag(HtmlParser *p, const char *tag, short len)
 		if (TagEquals(tag, tagNameLen, "table")) {
 			IncrementDepth(&p->tableDepth);
 			p->tableRowCellCount = 0;
+		} else {
+			IncrementDepth(&p->dlDepth);
 		}
 		EmitNewline(p);
 	} else if (TagEquals(tag, tagNameLen, "h1")) {
@@ -689,14 +700,10 @@ static void HandleOpenTag(HtmlParser *p, const char *tag, short len)
 		FlushText(p);
 		PushList(p, TagEquals(tag, tagNameLen, "ol"));
 		EmitNewline(p);
-	} else if (TagEquals(tag, tagNameLen, "dt")) {
+	} else if (TagEquals(tag, tagNameLen, "dt") || TagEquals(tag, tagNameLen, "dd")) {
 		FlushText(p);
+		SetDescriptionIndent(p, TagEquals(tag, tagNameLen, "dd"));
 		EmitNewline(p);
-	} else if (TagEquals(tag, tagNameLen, "dd")) {
-		FlushText(p);
-		EmitNewline(p);
-		IncrementDepth(&p->ddDepth);
-		AdjustBlockIndent(p, 4);
 	} else if (TagEquals(tag, tagNameLen, "blockquote")) {
 		FlushText(p);
 		EmitNewline(p);
@@ -797,12 +804,14 @@ static void HandleCloseTag(HtmlParser *p, const char *tag, short len)
 		if (TagEquals(tag, len, "table")) {
 			if (p->tableDepth > 0) p->tableDepth--;
 			p->tableRowCellCount = 0;
+		} else {
+			SetDescriptionIndent(p, false);
+			DecrementDepth(&p->dlDepth);
 		}
 		EmitNewline(p);
 	} else if (TagEquals(tag, len, "dd")) {
 		FlushText(p);
-		DecrementDepth(&p->ddDepth);
-		AdjustBlockIndent(p, -4);
+		SetDescriptionIndent(p, false);
 		EmitNewline(p);
 	} else if (TagEquals(tag, len, "blockquote")) {
 		FlushText(p);

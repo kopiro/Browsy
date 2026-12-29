@@ -73,7 +73,8 @@ typedef struct HtmlParser {
 	short listDepth;
 	short blockIndent;
 	short blockquoteDepth;
-	short ddDepth;
+	short dlDepth;
+	Boolean descriptionOpen[17];
 	short tableDepth;
 	short tableRowCellCount;
 
